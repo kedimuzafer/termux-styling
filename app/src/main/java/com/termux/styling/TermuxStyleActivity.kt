@@ -5,23 +5,30 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.graphics.Color
+import android.graphics.Typeface
 import android.text.SpannableString
 import android.text.method.LinkMovementMethod
 import android.text.util.Linkify
 import android.util.AtomicFile
 import android.util.Log
+import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.util.Properties
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.*
 
 const val DEFAULT_FILENAME = "Default"
+const val SAMPLE_LINE = "~ $ ls -la  #  echo \"merhaba\""
 
 fun capitalize(str: String): String {
     var lastWhitespace = true
@@ -41,6 +48,12 @@ class TermuxStyleActivity : Activity() {
 
     internal class Selectable(val fileName: String) {
         val displayName: String
+        /** Renk semalari icin okunan degerler; font veya varsayilan secim icin null. */
+        var background: Int? = null
+        var foreground: Int? = null
+        var ansi: List<Int> = emptyList()
+        /** Fontlar icin yuklenen yazi tipi. */
+        var typeface: Typeface? = null
 
         init {
             var name = fileName.replace('-', ' ')
@@ -65,7 +78,7 @@ class TermuxStyleActivity : Activity() {
         val colorSpinner = findViewById<Button>(R.id.color_spinner)
         val fontSpinner = findViewById<Button>(R.id.font_spinner)
 
-        val colorAdapter = ArrayAdapter<Selectable>(this, android.R.layout.simple_spinner_dropdown_item)
+        val colorAdapter = PreviewAdapter(true)
 
         colorSpinner.setOnClickListener {
             val dialog = AlertDialog.Builder(this@TermuxStyleActivity).setAdapter(colorAdapter) { _, which -> copyFile(colorAdapter.getItem(which), true) }.create()
@@ -79,7 +92,7 @@ class TermuxStyleActivity : Activity() {
             dialog.show()
         }
 
-        val fontAdapter = ArrayAdapter<Selectable>(this, android.R.layout.simple_spinner_dropdown_item)
+        val fontAdapter = PreviewAdapter(false)
         fontSpinner.setOnClickListener {
             val dialog = AlertDialog.Builder(this@TermuxStyleActivity).setAdapter(fontAdapter) { _, which -> copyFile(fontAdapter.getItem(which), false) }.create()
             dialog.setOnShowListener {
@@ -104,7 +117,11 @@ class TermuxStyleActivity : Activity() {
             try {
                 assets.list(assetType)!!
                         .filter { it.endsWith(assetsFileExtension) }
-                        .forEach { currentList.add(Selectable(it)) }
+                        .forEach {
+                            val selectable = Selectable(it)
+                            if (isColors) loadColorPreview(selectable) else loadFontPreview(selectable)
+                            currentList.add(selectable)
+                        }
             } catch (e: IOException) {
                 throw RuntimeException(e)
             }
@@ -114,6 +131,85 @@ class TermuxStyleActivity : Activity() {
         colorAdapter.addAll(colorList)
         fontAdapter.addAll(fontList)
     }
+
+
+    /**
+     * Listeyi duz metin yerine onizlemeli gosterir: renk semalarinda satirin arka plani ve yazi
+     * rengi o semadan gelir, altta ANSI renkleri serit halinde durur; fontlarda ornek metin o yazi
+     * tipiyle cizilir. Boylece secmeden once nasil gorunecegi anlasilir.
+     */
+    private inner class PreviewAdapter(val isColors: Boolean) :
+        ArrayAdapter<Selectable>(this, R.layout.preview_row) {
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = convertView
+                ?: LayoutInflater.from(context).inflate(R.layout.preview_row, parent, false)
+            val item = getItem(position)!!
+
+            val root = row.findViewById<LinearLayout>(R.id.preview_root)
+            val name = row.findViewById<TextView>(R.id.preview_name)
+            val sample = row.findViewById<TextView>(R.id.preview_sample)
+            val swatches = row.findViewById<LinearLayout>(R.id.preview_swatches)
+
+            name.text = item.displayName
+            sample.text = SAMPLE_LINE
+            swatches.removeAllViews()
+
+            if (isColors) {
+                val bg = item.background ?: Color.BLACK
+                val fg = item.foreground ?: Color.WHITE
+                root.setBackgroundColor(bg)
+                name.setTextColor(fg)
+                sample.setTextColor(fg)
+                sample.typeface = Typeface.MONOSPACE
+                swatches.visibility = View.VISIBLE
+                for (color in item.ansi) {
+                    val swatch = View(context)
+                    val params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                    swatch.layoutParams = params
+                    swatch.setBackgroundColor(color)
+                    swatches.addView(swatch)
+                }
+            } else {
+                root.setBackgroundColor(Color.BLACK)
+                name.setTextColor(Color.WHITE)
+                sample.setTextColor(Color.WHITE)
+                sample.typeface = item.typeface ?: Typeface.MONOSPACE
+                swatches.visibility = View.GONE
+            }
+            return row
+        }
+
+        override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+            getView(position, convertView, parent)
+    }
+
+    /** Bir renk semasi dosyasini okuyup onizleme icin gereken renkleri {@code item} icine yazar. */
+    private fun loadColorPreview(item: Selectable) {
+        if (item.fileName == DEFAULT_FILENAME) return
+        try {
+            val props = Properties()
+            assets.open("colors/" + item.fileName).use { props.load(it) }
+            item.background = parseColor(props.getProperty("background"))
+            item.foreground = parseColor(props.getProperty("foreground"))
+            item.ansi = (1..6).mapNotNull { parseColor(props.getProperty("color$it")) }
+        } catch (e: Exception) {
+            // Okunamayan sema onizlemesiz kalir, listeden dusmez.
+        }
+    }
+
+    /** Bir font dosyasini onizlemede kullanmak uzere yukler. */
+    private fun loadFontPreview(item: Selectable) {
+        if (item.fileName == DEFAULT_FILENAME) return
+        try {
+            item.typeface = Typeface.createFromAsset(assets, "fonts/" + item.fileName)
+        } catch (e: Exception) {
+            // Yuklenemeyen font varsayilan monospace ile gosterilir.
+        }
+    }
+
+    private fun parseColor(value: String?): Int? =
+        try { if (value == null) null else Color.parseColor(value.trim()) } catch (e: Exception) { null }
 
     private fun showLicense(mCurrentSelectable: Selectable, colors: Boolean) {
         try {
