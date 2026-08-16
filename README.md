@@ -24,6 +24,15 @@ The rows now carry a preview:
 Preview data is read once while the lists are built. A scheme or font that cannot be read is still
 listed, just without a preview.
 
+### Download
+
+The APK is on the [releases page](https://github.com/kedimuzafer/termux-styling/releases).
+
+It is signed with `testkey_untrusted.jks`, the key committed in the Termux repos, so it matches the
+[kedimuzafer/termux-app](https://github.com/kedimuzafer/termux-app) build and any other debug build
+from source. It will **not** install alongside an F-Droid or Play Store Termux — Android requires a
+plugin to carry the same signature as the app it extends.
+
 ### Building
 
 ```bash
